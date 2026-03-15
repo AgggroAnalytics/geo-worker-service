@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: geo-worker
+  labels:
+    app: geo-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: geo-worker
+  template:
+    metadata:
+      labels:
+        app: geo-worker
+    spec:
+      containers:
+        - name: geo-worker
+          image: geo-worker-service:latest
+          imagePullPolicy: Never
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://postgres:secret@postgres:5432/mydb"
+            - name: RABBIT_URL
+              value: "amqp://guest:guest@rabbitmq:5672/"
+            - name: NUM_GEO_WORKERS
+              value: "2"
+            - name: NUM_OUTBOX_PUBLISHERS
+              value: "1"
+            - name: GEE_MAX_WORKERS
+              value: "4"
+            # GEE: ключ сервисного аккаунта из Secret (см. scripts/create-gee-secret.sh)
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: "/secrets/gee/credentials.json"
+            - name: GEE_PROJECT
+              valueFrom:
+                secretKeyRef:
+                  name: gee-credentials
+                  key: project
+                  optional: true
+          volumeMounts:
+            - name: gee-credentials
+              mountPath: /secrets/gee
+              readOnly: true
+      volumes:
+        - name: gee-credentials
+          secret:
+            secretName: gee-credentials
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: geo-worker
+spec:
+  selector:
+    app: geo-worker
+  ports: []
+  type: ClusterIP
+  clusterIP: None
