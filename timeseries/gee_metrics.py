@@ -247,14 +247,19 @@ def _get_precipitation_era5(
             p3 = p3 * 1000
         if p30 is not None:
             p30 = p30 * 1000
+        dry_days = None
         daily = coll.filterDate(start_7, end_date)
+        try:
+            daily_size = daily.size().getInfo()
+            if daily_size and daily_size > 0:
+                def count_dry(img):
+                    return img.lt(DRY_DAY_THRESHOLD_MM / 1000.0).rename("dry")
+                dry_img = daily.map(count_dry).sum().select("dry")
+                dry_info = dry_img.reduceRegion(_ee.Reducer.mean(), region, scale_era5, maxPixels=max_pixels, bestEffort=True).getInfo()
+                dry_days = _safe_get(dry_info, "dry")
+        except Exception as dry_err:
+            logger.warning("ERA5-Land dry_days for date range failed: %s", dry_err)
 
-        def count_dry(img):
-            return img.lt(DRY_DAY_THRESHOLD_MM / 1000.0).rename("dry")
-
-        dry_img = daily.map(count_dry).sum().select("dry")
-        dry_info = dry_img.reduceRegion(_ee.Reducer.mean(), region, scale_era5, maxPixels=max_pixels, bestEffort=True).getInfo()
-        dry_days = _safe_get(dry_info, "dry")
         return {
             "precipitation_mm_7d": round(p7, 1) if p7 is not None else None,
             "precipitation_mm_3d": round(p3, 1) if p3 is not None else None,
@@ -293,14 +298,19 @@ def _get_precipitation_era5_daily(
             p3 = p3 * 1000
         if p30 is not None:
             p30 = p30 * 1000
+
+        dry_days = None
         daily = coll.filterDate(start_7, end_date)
-
-        def count_dry(img):
-            return img.lt(DRY_DAY_THRESHOLD_MM / 1000.0).rename("dry")
-
-        dry_img = daily.map(count_dry).sum().select("dry")
-        dry_info = dry_img.reduceRegion(_ee.Reducer.mean(), region, scale_era5, maxPixels=max_pixels, bestEffort=True).getInfo()
-        dry_days = _safe_get(dry_info, "dry")
+        try:
+            daily_size = daily.size().getInfo()
+            if daily_size and daily_size > 0:
+                def count_dry(img):
+                    return img.lt(DRY_DAY_THRESHOLD_MM / 1000.0).rename("dry")
+                dry_img = daily.map(count_dry).sum().select("dry")
+                dry_info = dry_img.reduceRegion(_ee.Reducer.mean(), region, scale_era5, maxPixels=max_pixels, bestEffort=True).getInfo()
+                dry_days = _safe_get(dry_info, "dry")
+        except Exception as dry_err:
+            logger.warning("ERA5/DAILY dry_days failed: %s", dry_err)
         return {
             "precipitation_mm_7d": round(p7, 1) if p7 is not None else None,
             "precipitation_mm_3d": round(p3, 1) if p3 is not None else None,

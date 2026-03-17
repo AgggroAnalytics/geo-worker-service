@@ -71,7 +71,7 @@ class PgOutboxStore:
                 UPDATE outbox_messages
                 SET status = 'pending', claimed_at = NULL
                 WHERE status = 'publishing'
-                  AND claimed_at < now() - interval '5 minutes'
+                  AND claimed_at < now() - interval '30 seconds'
                 """
             )
             cur.execute(

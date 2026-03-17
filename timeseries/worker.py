@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 import os
 import signal
 import sys
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from messaging import FatalError, MessageContext, RabbitConsumer
 from storage import OutboxStore
@@ -82,8 +82,9 @@ def _tile_geometry(t: dict[str, Any]) -> dict[str, Any] | None:
 class GeoWorker:
     """Обрабатывает задания timeseries: tiles + date range → GEE metrics → outbox."""
 
-    def __init__(self, store_factory: StoreFactory):
+    def __init__(self, store_factory: StoreFactory, on_reconnect_failure: Callable[[], None] | None = None):
         self.store_factory = store_factory
+        self.on_reconnect_failure = on_reconnect_failure
 
     def worker_main(self) -> None:
         inbox_store, outbox_store = self.store_factory()
@@ -96,6 +97,7 @@ class GeoWorker:
             process_message=self.process,
             inbox_store=inbox_store,
             on_success=lambda res, ctx, *, commit=True: self._on_success(res, ctx, outbox_store, commit=commit),
+            on_reconnect_failure=self.on_reconnect_failure,
         )
         consumer.connect(RABBIT_URL)
         consumer.declare()
@@ -129,17 +131,23 @@ class GeoWorker:
     def process(self, payload: dict[str, Any]) -> dict[str, Any]:
         """
         Вход:
-          field_id / fieldId (int),
+          field_id / fieldId (UUID string or int),
           tiles: [{ tile_id / tileId, geometry / tile_geom, ... }],
           from_date / fromDate, to_date / toDate (YYYY-MM-DD)
 
         Выход:
           { field_id, timeseries: [ { tile_id, date, ndvi, ndmi, ... }, ... ] }
         """
-        field_id = int(payload.get("field_id") or payload.get("fieldId", 0))
+        raw_fid = payload.get("field_id") or payload.get("fieldId", 0)
+        field_id = raw_fid  # UUID string from backend, int from scripts
         tiles = payload.get("tiles") or []
         from_s = payload.get("from_date") or payload.get("fromDate")
         to_s = payload.get("to_date") or payload.get("toDate")
+        print(
+            f"[geo-worker] job field_id={field_id} started, tiles={len(tiles)}, from={from_s} to={to_s}",
+            file=sys.stderr,
+            flush=True,
+        )
         if not from_s or not to_s:
             return {"field_id": field_id, "timeseries": []}
         from_d = _parse_date(str(from_s))
@@ -200,4 +208,9 @@ class GeoWorker:
             raise
 
         timeseries.sort(key=lambda r: (str(r.get("tile_id", "")), r.get("date", "")))
+        print(
+            f"[geo-worker] job field_id={field_id} done, timeseries rows={len(timeseries)}",
+            file=sys.stderr,
+            flush=True,
+        )
         return {"field_id": field_id, "timeseries": timeseries}

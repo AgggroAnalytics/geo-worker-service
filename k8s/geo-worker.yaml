@@ -18,6 +18,21 @@ spec:
         - name: geo-worker
           image: geo-worker-service:latest
           imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
           env:
             - name: DATABASE_URL
               value: "postgresql://postgres:secret@postgres:5432/mydb"

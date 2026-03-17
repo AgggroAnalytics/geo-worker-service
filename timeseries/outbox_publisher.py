@@ -14,6 +14,7 @@ RABBIT_URL = os.getenv("RABBIT_URL", "amqp://guest:guest@localhost:5672/")
 POLL_INTERVAL_SEC = 0.5
 BATCH_SIZE = 100
 RABBIT_HEARTBEAT = 60
+RECONNECT_DELAY_SEC = 2.0  # pause after connection loss before reconnect
 
 
 def _is_connection_error(exc: BaseException) -> bool:
@@ -21,8 +22,10 @@ def _is_connection_error(exc: BaseException) -> bool:
         return True
     if isinstance(exc, pika.exceptions.AMQPConnectionError):
         return True
+    if getattr(pika.exceptions, "StreamLostError", None) and isinstance(exc, pika.exceptions.StreamLostError):
+        return True
     msg = str(exc).lower()
-    return "connection" in msg or "reset by peer" in msg or "broken pipe" in msg
+    return "connection" in msg or "reset by peer" in msg or "broken pipe" in msg or "stream connection lost" in msg
 
 
 class OutboxPublisher:
@@ -94,6 +97,7 @@ class OutboxPublisher:
     def run(self) -> None:
         store = self.outbox_store_factory()
         self._connect()
+        print("[outbox publisher] started, polling", file=sys.stderr, flush=True)
 
         def shutdown(*_):
             self._close_connection()
@@ -102,12 +106,28 @@ class OutboxPublisher:
         signal.signal(signal.SIGINT, shutdown)
         signal.signal(signal.SIGTERM, shutdown)
 
+        consecutive_errors = 0
         while True:
             try:
                 if not self._conn or not self._conn.is_open:
+                    print("[outbox publisher] reconnecting to RabbitMQ...", file=sys.stderr, flush=True)
                     self._connect()
+                    print("[outbox publisher] reconnected OK", file=sys.stderr, flush=True)
                 self._run_once(store)
+                consecutive_errors = 0
             except Exception as e:
-                print(f"[outbox publisher] error: {e}", file=sys.stderr)
+                consecutive_errors += 1
+                print(f"[outbox publisher] error ({consecutive_errors}): {e}", file=sys.stderr, flush=True)
                 self._close_connection()
+                # Recreate DB store in case DB connection also died
+                if consecutive_errors >= 3:
+                    try:
+                        store = self.outbox_store_factory()
+                        print("[outbox publisher] DB store recreated", file=sys.stderr, flush=True)
+                    except Exception as db_err:
+                        print(f"[outbox publisher] DB store recreate failed: {db_err}", file=sys.stderr, flush=True)
+                delay = min(RECONNECT_DELAY_SEC * consecutive_errors, 15.0)
+                print(f"[outbox publisher] retry in {delay:.1f}s...", file=sys.stderr, flush=True)
+                time.sleep(delay)
+                continue
             time.sleep(self.poll_interval_sec)

@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from typing import Any, Callable, Protocol
 
 import pika
@@ -51,10 +52,12 @@ class RabbitConsumer:
         process_message: Callable[[dict[str, Any]], dict[str, Any]],
         inbox_store: InboxStore,
         on_success: Callable[[dict[str, Any], MessageContext], None] | None = None,
+        on_reconnect_failure: Callable[[], None] | None = None,
         max_retries: int = 3,
         retry_ttl_ms: int = 30_000,
     ):
         self.main_exchange = main_exchange
+        self.on_reconnect_failure = on_reconnect_failure
         self.dead_exchange = dead_exchange
         self.main_queue = main_queue
         self.retry_queue = retry_queue
@@ -192,12 +195,30 @@ class RabbitConsumer:
                 raise
 
     def connect(self, url: str) -> None:
+        self._url = url
         params = pika.URLParameters(url)
         conn = pika.BlockingConnection(params)
         chan = conn.channel()
         chan.confirm_delivery()
         self.conn = conn
         self.chan = chan
+
+    def _close_conn(self) -> None:
+        try:
+            if self.chan is not None:
+                try:
+                    self.chan.stop_consuming()
+                except Exception:
+                    pass
+                self.chan = None
+        except Exception:
+            pass
+        try:
+            if self.conn is not None:
+                self.conn.close()
+        except Exception:
+            pass
+        self.conn = None
 
     def declare(self) -> None:
         if self.chan is None:
@@ -227,9 +248,40 @@ class RabbitConsumer:
         )
 
     def start(self) -> None:
-        if self.chan is None:
-            raise RuntimeError("Rabbit channel is not initialized. Call connect() first.")
-        self.chan.start_consuming()
+        if not getattr(self, "_url", None):
+            raise RuntimeError("Rabbit URL not set. Call connect(url) first.")
+        reconnect_delay = 5
+        while True:
+            try:
+                if self.conn is None or not self.conn.is_open:
+                    self.connect(self._url)
+                    self.declare()
+                self.chan.start_consuming()
+            except (
+                pika.exceptions.AMQPConnectionError,
+                pika.exceptions.StreamLostError,
+                ConnectionResetError,
+                OSError,
+            ) as e:
+                print(
+                    f"[rabbit] connection lost: {e}, reconnecting in {reconnect_delay}s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if self.on_reconnect_failure:
+                    self.on_reconnect_failure()
+                self._close_conn()
+                time.sleep(reconnect_delay)
+            except Exception as e:
+                print(
+                    f"[rabbit] unexpected error: {e}, reconnecting in 10s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if self.on_reconnect_failure:
+                    self.on_reconnect_failure()
+                self._close_conn()
+                time.sleep(10)
 
     def stop(self) -> None:
         if self.chan is not None:
